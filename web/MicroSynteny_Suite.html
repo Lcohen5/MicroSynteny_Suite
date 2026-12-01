@@ -6,7 +6,7 @@
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; connect-src 'none'; form-action 'none'; base-uri 'none'">
 <title>MicroSynteny Suite</title>
 <!--
-  MicroSynteny Suite, web page. Build: 16 November 2026, stand-alone
+  MicroSynteny Suite, web page. Build: 30 November 2026, stand-alone
   One file, no installation, no network: the species table, the sample table, the
   fonts and all the code are inside this file.
 
@@ -510,7 +510,7 @@ footer p { margin: 0 0 4px; }
 <footer><div class="wrap">
   <p>MicroSynteny Suite was created by Logan Cohen for the Genomics Education Partnership.</p>
   <p>MicroSynteny Suite is actively undergoing development and testing. Please share thoughts, bugs, and ideas with Logan.</p>
-  <p>Page last updated 16 November 2026.</p>
+  <p>Page last updated 30 November 2026.</p>
 </div></footer>
 
 <script>
@@ -945,7 +945,7 @@ footer p { margin: 0 0 4px; }
       var sp = MS.cell(rec, 'species');
       if (!inFigure[sp]) return;
       rows.push({ line: i + 2, species: sp,
-                  uid: MS.cell(rec, 'feature_uid'), parent: MS.cell(rec, 'parent_uid'),
+                  uid: MS.cell(rec, 'feature_uid'), parent: MS.cell(rec, 'parent_uid'), parentAsRecorded: MS.cell(rec, 'parent_uid'),
                   gene: MS.cell(rec, 'gene_name'), locid: MS.cell(rec, 'locid'),
                   scaffold: MS.cell(rec, 'scaffold'), strand: MS.cell(rec, 'strand'),
                   tng: MS.cell(rec, 'target_nesting_gene'),
@@ -1014,7 +1014,23 @@ footer p { margin: 0 0 4px; }
         if (targetStrand[s] === undefined && nestedTargetStrand[s] !== undefined) targetStrand[s] = nestedTargetStrand[s];
       });
     }
-    if (!rows.some(function (r) { return r.gene === target; })) {
+    /* The Table Builder's layout (render_neighborhood and get_target_strand in the
+       Python) turns a species by the gene at the target position, whatever it is
+       called: one carrying the target's name if there is one, nested or not, and
+       otherwise the top-level gene there. The live preview in the Table Builder
+       does the same, so the two always agree while a table is being built. The
+       finished figure keeps the R script's stricter rule above. */
+    var orientedBy = Object.create(null);
+    if (opts.preview) {
+      present.forEach(function (s) {
+        var here = rows.filter(function (r) { return r.species === s && r.slot === 0; });
+        var by = here.filter(function (r) { return r.gene === target; })[0] ||
+                 here.filter(function (r) { return r.parentAsRecorded === ''; })[0] || null;
+        orientedBy[s] = by;
+        targetStrand[s] = by ? by.strand : undefined;
+      });
+    }
+    if (!opts.preview && !rows.some(function (r) { return r.gene === target; })) {
       var atZero = uniq(rows.filter(function (r) { return r.slot === 0 && r.gene !== ''; })
                             .map(function (r) { return r.gene; })).sort(MS.cmpCodepoint);
       throw MS.error('no_target',
@@ -1027,13 +1043,28 @@ footer p { margin: 0 0 4px; }
            uniq(conflict).join(', ') + '. The first row is used to orient the species.', uniq(conflict));
     }
     var noTarget = present.filter(function (s) { return targetStrand[s] === undefined; });
-    if (noTarget.length) {
+    if (opts.preview) {
+      if (noTarget.length) {
+        note('preview_no_target', 'No gene at the target position yet in: ' + noTarget.join(', ') +
+             '. Until the target is entered, ' + (noTarget.length === 1 ? 'that row is' : 'those rows are') +
+             ' drawn as recorded, so the arrows may turn round when the target goes in.', noTarget);
+      }
+      var otherName = present.filter(function (s) { return orientedBy[s] && orientedBy[s].gene !== target; });
+      uniq(otherName.map(function (s) { return orientedBy[s].gene; })).forEach(function (g) {       // one note for each name found there
+        var where = otherName.filter(function (s) { return orientedBy[s].gene === g; }), one = where.length === 1;
+        var list = one ? where[0] : where.slice(0, -1).join(', ') + ' and ' + where[where.length - 1];
+        note('preview_other_name', 'In ' + list + ' the gene at the target position is recorded as ' + (g || '(no name)') + ', not ' + target +
+             '. This preview turns ' + (one ? 'the row' : 'those rows') + ' by that gene. The finished figure looks for a gene named ' + target +
+             ' at the target position, so it will not turn ' + (one ? where[0] : 'them') + ' until the gene is recorded as ' + target + '.', where);
+      });
+    } else if (noTarget.length) {
       note('no_target_species', "No top-level '" + target + "' at the target position in: " + noTarget.join(', ') +
            '. These species are drawn as recorded, without target orientation.', noTarget);
     }
     rows.forEach(function (r) {
       r.flipped = (targetStrand[r.species] || '+') === '-';
       r.display = r.flipped ? (r.strand === '+' ? '-' : '+') : r.strand;
+      if (opts.preview && r.slot === 0 && r.gene === target) r.display = '+';     // the target always points right in the layout
     });
 
     /* Colour palette: one colour per gene name, in order of first appearance. */
@@ -1158,7 +1189,8 @@ footer p { margin: 0 0 4px; }
     /* "(- strand)" above a target that is shown mirrored. */
     var strandLabels = [];
     arrows.forEach(function (a) {
-      if (a.gene !== target || a.row.strand === a.display) return;
+      var turnsTheRow = a.gene === target || (opts.preview && orientedBy[a.species] === a.row);
+      if (!turnsTheRow || a.row.strand === a.display) return;
       strandLabels.push(a.kind === 'top'
         ? { x: a.xCenter, y: a.yCenter + NESTED_ROW_OFFSET + ARROW_HEIGHT / 2 + 0.15 }
         : { x: a.xCenter, y: a.yCenter + ARROW_HEIGHT / 2 + 0.15 });
@@ -1200,6 +1232,7 @@ footer p { margin: 0 0 4px; }
       fileStem: MS.fileStem(target, level, name),
       title: title, subtitle: subtitle,
       species: present, speciesInTaxonomy: speciesOrder.length,
+      turned: present.filter(function (s) { return targetStrand[s] === '-'; }),       // species drawn mirrored
       rowCount: rows.length, geneCount: geneOrder.filter(function (g) { return g !== ''; }).length,
       widthIn: 16, heightIn: heightIn,
       xRange: [xMin - 0.3, xMax + 0.3], yRange: [0.5 - 0.9, yTop + 0.9],
@@ -3558,13 +3591,21 @@ footer p { margin: 0 0 4px; }
 
   /* ── The figure so far ── */
   function renderPreview() {
-    var box = $('b-figure'), note = $('b-figure-note');
-    box.innerHTML = ''; note.textContent = '';
+    var box = $('b-figure'), note = $('b-figure-note'), flag = $('b-figure-flag');
+    if (!flag) { flag = el('div', { id: 'b-figure-flag', role: 'status' }); box.parentNode.insertBefore(flag, box); }
+    box.innerHTML = ''; note.textContent = ''; clear(flag); flag.className = '';
     if (!B.feats.length) { note.textContent = 'The figure appears here as genes are entered.'; return; }
     try {
       var fig = MS.buildFigure(TB.asTable(B.feats), P.taxonomy(), { target: B.target, preview: true });
       box.innerHTML = MS.renderSVG(MS.layoutFigure(fig), { fitWidth: true, interactive: true });
-      note.textContent = fig.notes.map(function (n) { return n.text; }).join(' ');
+      /* What decides which way a row is drawn goes above the figure, where it is seen. */
+      var about = fig.notes.filter(function (n) { return n.code === 'preview_no_target' || n.code === 'preview_other_name'; });
+      if (about.length) {
+        flag.className = 'notice';
+        flag.appendChild(el('h3', { text: 'Which way the rows are drawn' }));
+        about.forEach(function (n) { flag.appendChild(el('p', { text: n.text })); });
+      }
+      note.textContent = fig.notes.filter(function (n) { return about.indexOf(n) < 0; }).map(function (n) { return n.text; }).join(' ');
     } catch (e) {
       if (e.name !== 'MSError') throw e;
       note.textContent = 'No figure yet: ' + e.message.split('\n')[0];
